@@ -63,6 +63,8 @@ spec:
       containers:
         - name: mattstash-api
           # Pin a released version tag (or, better, a digest: ghcr.io/cornyhorse/mattstash@sha256:...).
+          # ghcr.io/cornyhorse/mattstash is private: unless you can pull it, build the image from the release tag,
+          # push it to your own registry and put that reference here (k8s/README.md, "Pick the image").
           # Never use :latest - a restart or a new node could silently pull different code.
           # v0.2.0 is the first release with the read-only mode and the /ready endpoint used here.
           image: ghcr.io/cornyhorse/mattstash:v0.2.0

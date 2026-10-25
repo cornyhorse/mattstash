@@ -574,7 +574,9 @@ token of a `hermes` principal, which keeps hermes working with no change to its 
    It prints the new token id. Note it: you revoke it in step 6. Nothing changes for hermes.
 
 4. **Switch the server.** Remove `MATTSTASH_API_KEY` (and `MATTSTASH_API_KEYS_FILE` and `MATTSTASH_REQUIRE_SCOPED_KEYS`,
-   if set) from the server's environment, set `MATTSTASH_POLICY_FILE` and restart it. The policy's admin token is what
+   if set) from the server's environment, set `MATTSTASH_POLICY_FILE` and restart it on the 0.3 image (built from the
+   release tag, since the GHCR image is private: [upgrading guide, step 4](../upgrading-to-0.3.md#4-switch-the-server)).
+   The policy's admin token is what
    the CLI uses from now on:
 
    ```bash

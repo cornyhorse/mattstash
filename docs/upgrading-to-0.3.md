@@ -107,7 +107,10 @@ it once, then issue each client its own token (step 6) and revoke the shared one
 
 ### 4. Switch the server
 
-Remove the three old variables from the server's environment, set the policy file, and restart:
+Remove the three old variables from the server's environment, set the policy file, and restart on the 0.3 image. The
+`ghcr.io/cornyhorse/mattstash` image is private, so unless you have access to it, build the image from the release tag
+(`git checkout v0.3.0 && docker build -f server/Dockerfile -t <your-registry>/mattstash-api:v0.3.0 .` from the repository
+root), push it to your own registry and pin that tag (or its digest) in place of the 0.2 one. Never use `:latest`.
 
 | Setup | Change |
 |---|---|

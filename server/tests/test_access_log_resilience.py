@@ -153,7 +153,13 @@ def test_the_write_failed_error_is_logged_once_a_minute_with_a_count(broken, pol
     h = bearer(policy_tokens["hermes"])
 
     def messages() -> list[str]:
-        return [r.getMessage() for r in caplog.records if "Access log write failed" in r.getMessage()]
+        # The exception class depends on the Python version: reopening the reader-less FIFO raises OSError (ESPIPE)
+        # on 3.14 and BrokenPipeError (EPIPE) on 3.12. The message format and the counts are what is under test.
+        return [
+            r.getMessage().replace("BrokenPipeError", "OSError")
+            for r in caplog.records
+            if "Access log write failed" in r.getMessage()
+        ]
 
     for _ in range(5):
         broken.get("/api/v1/credentials", headers=h)

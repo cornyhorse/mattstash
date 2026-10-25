@@ -31,8 +31,9 @@
 # ---------------------------------------------------------------------------------------------
 #
 # Image: this file builds from the repository root (build context `..`), so the image contains
-# this checkout's mattstash library. To run a published image instead, delete `build:` and set
-# `image: ghcr.io/cornyhorse/mattstash:vX.Y.Z` - pin a version tag (or a @sha256 digest), never
+# this checkout's mattstash library. To run a prebuilt image instead (built from a release tag and
+# pushed to your own registry; ghcr.io/cornyhorse/mattstash is private), delete `build:` and set
+# `image: <your-registry>/mattstash-api:vX.Y.Z` - pin a version tag (or a @sha256 digest), never
 # `:latest`.
 #
 # Secrets: create the master password file (and the policy and token directories) with restricted permissions,
