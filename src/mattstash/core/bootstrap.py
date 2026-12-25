@@ -34,7 +34,7 @@ from ..utils.exceptions import DatabaseExistsError, MattStashError
 from ..utils.filelock import FileLock
 from ..utils.fileops import match_owner, staging_name
 from ..utils.logging_config import get_logger
-from .password_resolver import PasswordResolver
+from .password_resolver import PasswordResolver, validate_sidecar_password
 
 logger = get_logger(__name__)
 
@@ -193,12 +193,8 @@ class DatabaseBootstrapper:
             password = secrets.token_urlsafe(32)
             generated = True
         padded = password != password.strip()
-        if padded and sidecar:
-            # Password files are read with surrounding whitespace stripped, so the sidecar could never open
-            # the database it was written for.
-            raise MattStashError(
-                "The master password has leading or trailing whitespace, which a sidecar password file cannot hold"
-            )
+        if sidecar:
+            validate_sidecar_password(password)
 
         # Directory: restrictive perms only if we are the ones creating it.
         real_dir = os.path.dirname(self.real_db_path) or "."

@@ -61,7 +61,7 @@ from ..utils.validation import (
 from .bootstrap import CreatedDatabase, DatabaseBootstrapper
 from .entry_manager import EntryManager
 from .env_vars import STANDARD_FIELDS, collect_env
-from .password_resolver import PasswordResolver, read_password_file
+from .password_resolver import PasswordResolver, read_password_file, validate_sidecar_password
 
 logger = get_logger(__name__)
 
@@ -421,8 +421,8 @@ class MattStash:
         Create or update an entry.
 
         Modes:
-          - Simple (credstash-like): only 'value' is provided -> stored in password field.
-          - Full credential: any of username/password/url/notes/tags provided -> stored accordingly.
+          - Simple: 'value' is stored in the password field. Notes and tags are optional.
+          - Full credential: omit 'value' when providing username, password or URL.
 
         If versioning is used, the entry is stored as <title>@<version> (zero-padded).
         """
@@ -590,11 +590,8 @@ class MattStash:
                 assert self._credential_store is not None
                 store = self._credential_store
                 sidecar_target = self._managed_sidecar(self.password)
-                if sidecar_target is not None and new_password != new_password.strip():
-                    raise InvalidCredentialError(
-                        "The new password has leading or trailing whitespace, which the sidecar password file "
-                        "cannot hold"
-                    )
+                if sidecar_target is not None:
+                    validate_sidecar_password(new_password)
                 if backup:
                     backup_path = self._copy_locked(None, False)
                 staged = stage_private_file(sidecar_target, new_password.encode()) if sidecar_target else None

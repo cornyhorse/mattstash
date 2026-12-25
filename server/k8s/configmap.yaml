@@ -14,6 +14,8 @@ data:
   MATTSTASH_DB_PATH: "/data/mattstash.kdbx"
   # Master password and API keys are files from the separate /secrets mount (never env values).
   KDBX_PASSWORD_FILE: "/secrets/kdbx-password"
+  # Reject requests if the projected policy cannot be loaded. Track replacements on every pod.
+  MATTSTASH_STRICT_KEY_RELOAD: "true"
   MATTSTASH_API_KEYS_FILE: "/secrets/api-keys"
   MATTSTASH_LOG_LEVEL: "info"
   MATTSTASH_RATE_LIMIT: "100/minute"

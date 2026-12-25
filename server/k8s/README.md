@@ -131,6 +131,29 @@ The kubelet swaps the file in every pod within about a minute, and the server no
 poll (`MATTSTASH_DB_POLL_INTERVAL`, default 5 s) and reloads it. No restart is needed. (Do not mount the Secret with
 `subPath`: those mounts are never updated.)
 
+### Verify key revocation
+
+Use an image built from this branch or a release containing these changes. The older example image
+does not implement strict reload. Apply the ConfigMap and roll out the deployment so every process
+has `MATTSTASH_STRICT_KEY_RELOAD=true`. Use only file-based keys and keep an admin key during rotation.
+
+1. Compute the expected revision locally with `shasum -a 256 api_keys.txt`. Replace the Secret using the
+   same bytes. Secret projections may reach pods at different times.
+2. List pods with `kubectl -n mattstash get pods -l app=mattstash-api`. For each pod run
+   `kubectl -n mattstash port-forward pod/POD_NAME 18000:8000` and call the admin endpoint via the
+   forwarded port. For the default HTTP listener, with a private file containing just the retained admin key,
+   use the following command. The key stays out of the command arguments.
+
+   ```sh
+   { printf 'X-API-Key: '; cat admin-key.txt; printf '\n'; } |
+     curl --fail --silent --show-error -H @- -X POST http://127.0.0.1:18000/api/v1/admin/invalidate-api-key-cache
+   ```
+
+3. Require every pod to return the expected `file_revision` and pass readiness. Recheck the pod list
+   for replacements before declaring revocation complete. A Service request can reach the same pod repeatedly.
+   Isolate stale replicas from traffic during urgent revocations. Before the new file arrives a pod can still
+   accept the old key.
+
 ## 4b. Deploy: writable (opt-in)
 
 For when clients must create, update or delete secrets through the API. One replica, one writer:

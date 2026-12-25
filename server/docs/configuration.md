@@ -26,6 +26,7 @@ volume holding the `.kdbx`.
 | `MATTSTASH_API_KEY` | - | A single *legacy* (full-access) key. |
 | `MATTSTASH_API_KEYS_FILE` | - | Legacy key list **or** a JSON key policy (see below). |
 | `MATTSTASH_MIN_KEY_LENGTH` | `32` | Minimum length of plaintext keys (8-256). Startup fails on weaker keys. |
+| `MATTSTASH_STRICT_KEY_RELOAD` | `false` (enabled in Kubernetes) | Check the mounted key file on every authenticated request and readiness probe. Reject service if the policy cannot be loaded. |
 | `MATTSTASH_REQUIRE_SCOPED_KEYS` | `false` | Refuse to start if any legacy full-access key is configured. |
 | `MATTSTASH_ALLOW_WRITES` | `false` | Enable `POST`/`DELETE`. Otherwise they return `405`. |
 | `MATTSTASH_RATE_LIMIT` | `100/minute` | Per-client, **per-route** limit for read endpoints (writes: 30/min, admin: 10/min). |
@@ -36,7 +37,7 @@ volume holding the `.kdbx`.
 | `MATTSTASH_MAX_REQUEST_BODY_BYTES` | `1048576` | Request body limit, enforced on the bytes actually received. |
 | `MATTSTASH_DB_POLL_INTERVAL` | `5` | Seconds between checks for external database changes (`0` disables; reads also notice changes on their own). |
 | `MATTSTASH_DISABLE_DOCS` | `false` | Hide `/api/v1/docs`, `/redoc` and `openapi.json`. |
-| `MATTSTASH_REFUSE_SIDECAR` | `false` | Refuse to start if `.mattstash.txt` (or a `.mattstash.txt.bak-*` backup of it) sits next to the database; otherwise only a warning. |
+| `MATTSTASH_REFUSE_SIDECAR` | `false` | Refuse to start if `.mattstash.txt` (or a `.mattstash.txt.bak-*` backup of it) sits next to the database; also refuse startup if either the configured or resolved directory cannot be inspected. Otherwise log a warning. |
 | `MATTSTASH_HOST` / `MATTSTASH_PORT` | `0.0.0.0` / `8000` | Bind address. |
 | `MATTSTASH_TLS_CERT_FILE` / `MATTSTASH_TLS_KEY_FILE` | - | Serve HTTPS directly (both or neither). |
 | `MATTSTASH_LOG_LEVEL` | `info` | Log level (`debug`, `info`, `warning`, `error`, `critical`). |
@@ -112,15 +113,26 @@ Scope behaviour worth knowing:
   addressable through the API and are not listed.
 - Keys shorter than `MATTSTASH_MIN_KEY_LENGTH` (plaintext only; hashes cannot be checked) are refused at startup.
 
+Unknown fields in the JSON wrapper or any key record and explicit null prefixes are rejected.
+Omitting prefixes still grants every name. Use explicit prefixes for restricted clients.
+
 ### Rotation and revocation
 
-Edit the file, then `POST /api/v1/admin/invalidate-api-key-cache` (needs an `admin` key) or wait up to 5 minutes.
-Add the new key first, migrate clients, then remove the old key.
+Add the replacement key first, migrate clients, then remove the old key. Publish the file atomically.
+In replicated deployments set `MATTSTASH_STRICT_KEY_RELOAD=true` on every process. Each process checks
+the file identity before using its cache and reloads changed files locally. Missing or invalid policies
+make authenticated requests and readiness return 503 until recovery. A valid replacement restores service.
 
-The endpoint reloads **immediately** and tells you whether it worked: `200 {"status": "api_key_cache_invalidated",
-"keys": N}`, or `409` if the file could not be loaded (bad edit, unreadable). On `409` the **previous keys are still
-active** - a key you meant to revoke may still work - so treat anything but `200` as "not revoked yet". Without the
-endpoint, a failed periodic reload keeps the previous policy serving, logs the error, and retries every few seconds.
+`POST /api/v1/admin/invalidate-api-key-cache` requires an admin key and reloads **one process**.
+A 200 response includes `scope` set to `process`, the key count and, for file policies, `file_revision`
+(the SHA-256 of the exact bytes read). Compare this field against the intended file on every replica.
+A load failure inside the handler returns 409. Either error or a revision mismatch means revocation is
+unconfirmed. See [Kubernetes verification](../k8s/README.md#verify-key-revocation).
+Environment keys remain valid independently of the file and require a restart to change.
+
+With strict reload disabled, the cache lasts five minutes. A failed automatic reload logs an error and
+retries after five seconds while the previous keys remain active. This availability fallback is unsuitable
+for deployments requiring prompt revocation.
 
 ## Throttling, limits and proxies
 

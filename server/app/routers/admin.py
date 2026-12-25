@@ -42,7 +42,7 @@ def force_reload(request: Request, principal: AdminAccess) -> dict[str, str]:
 @router.post("/admin/invalidate-api-key-cache")
 @limiter.limit("10/minute")
 def invalidate_keys(request: Request, principal: AdminAccess) -> dict[str, str | int]:
-    """Re-read the API keys now and make them the active policy.
+    """Reload this process only. Compare file_revision on every replica to the expected file SHA-256.
 
     Answers ``409`` if the key source cannot be loaded (bad edit, unreadable file): the PREVIOUS keys are then
     still active, so a key you meant to revoke may still work. Treat anything but 200 as "not revoked yet".
@@ -58,4 +58,7 @@ def invalidate_keys(request: Request, principal: AdminAccess) -> dict[str, str |
         ) from None
     audit(request, "admin-invalidate-keys", success=True, keys=len(policy))
     logger.info("API key policy reloaded via admin endpoint (%d keys)", len(policy))
-    return {"status": "api_key_cache_invalidated", "keys": len(policy)}
+    result: dict[str, str | int] = {"status": "api_key_cache_invalidated", "keys": len(policy), "scope": "process"}
+    if policy.file_revision is not None:
+        result["file_revision"] = policy.file_revision
+    return result

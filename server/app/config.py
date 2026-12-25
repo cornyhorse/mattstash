@@ -58,6 +58,8 @@ class Config:
     API_KEY: Optional[str] = (os.getenv("MATTSTASH_API_KEY") or "").strip() or None
     API_KEYS_FILE: Optional[str] = os.getenv("MATTSTASH_API_KEYS_FILE")
     MIN_KEY_LENGTH: int = _get_int_env("MATTSTASH_MIN_KEY_LENGTH", 32, minimum=8, maximum=256)
+    # Mounted policies in replicated deployments must follow file replacements without a cache TTL.
+    STRICT_KEY_RELOAD: bool = _get_bool_env("MATTSTASH_STRICT_KEY_RELOAD")
     REQUIRE_SCOPED_KEYS: bool = _get_bool_env("MATTSTASH_REQUIRE_SCOPED_KEYS")
 
     # Throttling of FAILED authentication attempts, per client IP (applied before auth runs)

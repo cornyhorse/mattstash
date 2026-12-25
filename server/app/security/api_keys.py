@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -70,11 +71,17 @@ class _KeyRecord:
     principal: Principal
 
 
+def _signature(st: os.stat_result) -> tuple[int, ...]:
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 class KeyPolicy:
     """The set of valid keys and what each may do."""
 
     def __init__(self, records: list[_KeyRecord]) -> None:
         self._records = list(records)
+        self.file_signature: tuple[int, ...] | None = None
+        self.file_revision: str | None = None
 
     @property
     def legacy_count(self) -> int:
@@ -113,6 +120,8 @@ def _check_length(key: str, where: str) -> None:
 def _parse_policy_entry(entry: Any, index: int) -> _KeyRecord:
     if not isinstance(entry, dict):
         raise ValueError(f"API key policy entry #{index} must be an object")
+    if entry.keys() - {"id", "key", "key_sha256", "ops", "prefixes"}:
+        raise ValueError(f"API key policy entry #{index} contains an unknown field")
     key_id = entry.get("id")
     if not isinstance(key_id, str) or not _ID_RE.fullmatch(key_id):
         raise ValueError(f"API key policy entry #{index}: 'id' must match [A-Za-z0-9_.-]{{1,64}}")
@@ -140,7 +149,7 @@ def _parse_policy_entry(entry: Any, index: int) -> _KeyRecord:
 
     prefixes = entry.get("prefixes")
     scoped: Optional[tuple[str, ...]]
-    if prefixes is None or prefixes == ["*"]:
+    if "prefixes" not in entry or prefixes == ["*"]:
         scoped = None
     else:
         if not isinstance(prefixes, list) or not prefixes:
@@ -167,6 +176,8 @@ def _parse_policy_json(text: str) -> list[_KeyRecord]:
         document = json.loads(text, object_pairs_hook=_reject_duplicate_fields)
     except json.JSONDecodeError as exc:
         raise ValueError(f"API keys file is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+    if isinstance(document, dict) and document.keys() - {"keys"}:
+        raise ValueError("API key policy contains an unknown top-level field")
     entries = document.get("keys") if isinstance(document, dict) else document
     if not isinstance(entries, list) or not entries:
         raise ValueError("API key policy must contain a non-empty 'keys' list")
@@ -202,6 +213,7 @@ def load_key_policy() -> KeyPolicy:
     """Build the key policy from the configured sources. Raises ValueError/FileNotFoundError if unusable."""
     records: list[_KeyRecord] = []
 
+    signature = revision = None
     if config.API_KEY:
         _check_length(config.API_KEY, "from MATTSTASH_API_KEY")
         records.append(_legacy_record(config.API_KEY, "legacy-env"))
@@ -210,7 +222,14 @@ def load_key_policy() -> KeyPolicy:
         path = Path(config.API_KEYS_FILE)
         if not path.is_file():
             raise FileNotFoundError(f"API keys file not found: {config.API_KEYS_FILE}")
-        text = path.read_text(encoding="utf-8-sig")  # tolerate a BOM written by some editors
+        # Bind the signature and revision to the same open file even during an atomic mount swap.
+        with path.open("rb") as stream:
+            signature = _signature(os.fstat(stream.fileno()))
+            data = stream.read()
+            if _signature(os.fstat(stream.fileno())) != signature:
+                raise ValueError("API key policy changed during read")
+        revision = hashlib.sha256(data).hexdigest()
+        text = data.decode("utf-8-sig")
         if _first_content_character(text) in ("{", "["):
             # '#' comment lines are allowed in a policy file too (they are not JSON, so strip them first)
             uncommented = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
@@ -226,6 +245,8 @@ def load_key_policy() -> KeyPolicy:
         raise ValueError("The same API key is configured more than once")
 
     policy = KeyPolicy(records)
+    policy.file_signature = signature
+    policy.file_revision = revision
     if config.REQUIRE_SCOPED_KEYS and policy.legacy_count:
         raise ValueError(
             "Legacy (unscoped, full-access) API keys are configured but MATTSTASH_REQUIRE_SCOPED_KEYS is set; "
@@ -237,7 +258,8 @@ def load_key_policy() -> KeyPolicy:
 def get_key_policy(*, force: bool = False) -> KeyPolicy:
     """Return the cached policy, reloading after the TTL.
 
-    If a *reload* fails (file briefly unreadable, bad edit) the previous policy keeps serving and the
+    Strict mode checks the mounted file on each request and fails closed on any reload error.
+    Otherwise, if a *reload* fails (file briefly unreadable, bad edit) the previous policy keeps serving and the
     reload is retried on the next request; the failure is logged. The first load must succeed.
     """
     global _policy, _policy_loaded_at
@@ -245,12 +267,14 @@ def get_key_policy(*, force: bool = False) -> KeyPolicy:
     with _cache_lock:
         now = time.monotonic()
         stale = _policy is None or force or (now - _policy_loaded_at) >= _CACHE_TTL_SECONDS
+        if config.STRICT_KEY_RELOAD and config.API_KEYS_FILE and _policy is not None:
+            stale = stale or _policy.file_signature != _signature(os.stat(config.API_KEYS_FILE))
         if stale:
             try:
                 _policy = load_key_policy()
                 _policy_loaded_at = now
             except Exception as exc:
-                if _policy is None:
+                if _policy is None or config.STRICT_KEY_RELOAD:
                     raise
                 logger.error("API key policy reload failed (%s); keeping the previous policy", type(exc).__name__)
                 _policy_loaded_at = now - _CACHE_TTL_SECONDS + _RETRY_SECONDS  # retry soon, not on every request

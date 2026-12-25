@@ -6,7 +6,7 @@ Credential data class and related utilities.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Optional
 
 
@@ -56,13 +56,7 @@ def serialize_credential(cred: Credential, show_password: bool = False) -> Dict[
 
     This function does NOT mutate the original Credential object.
     """
-    original_show = cred.show_password
-    try:
-        if show_password:
-            cred.show_password = True
-        return cred.as_dict()
-    finally:
-        cred.show_password = original_show
+    return replace(cred, show_password=show_password).as_dict()
 
 
 # Type alias for credential results

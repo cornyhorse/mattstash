@@ -59,7 +59,7 @@ def _normalize_credential(
       - dict with keys: name, version, value, notes (simple secret)
     """
     if isinstance(result, Credential):
-        pwd = result.password
+        pwd = result.password or ""
         return CredentialResponse(
             name=name,
             username=result.username,
@@ -70,7 +70,7 @@ def _normalize_credential(
         )
 
     # Simple-secret dict
-    value = result.get("value")
+    value = result.get("value") or ""
     return CredentialResponse(
         name=name,
         username=None,
