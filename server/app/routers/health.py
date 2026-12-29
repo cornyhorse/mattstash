@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, status
 from ..config import config
 from ..dependencies import get_mattstash
 from ..models.responses import HealthResponse
+from ..security.api_keys import get_key_policy
 
 logger = logging.getLogger("mattstash.api")
 router = APIRouter()
@@ -22,6 +23,8 @@ async def health_check() -> HealthResponse:
 def readiness_check() -> HealthResponse:
     """Readiness: the database can be opened and read. 503 otherwise (no details are disclosed)."""
     try:
+        if config.STRICT_KEY_RELOAD:
+            get_key_policy()
         get_mattstash().list_versions("readiness-probe")
     except Exception as exc:
         logger.error("Readiness check failed: %s", type(exc).__name__)

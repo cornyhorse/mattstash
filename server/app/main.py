@@ -44,11 +44,16 @@ async def _poll_database_changes() -> None:
 
 def _check_sidecar() -> None:
     """The master password must not sit next to the database it protects (nor a backup of it)."""
-    directory = os.path.dirname(os.path.expanduser(config.DB_PATH)) or "."
-    try:
-        found = [n for n in os.listdir(directory) if n.startswith(lib_config.sidecar_basename)]
-    except OSError:
-        return
+    path = os.path.expanduser(config.DB_PATH)
+    found = set()
+    for directory in {os.path.dirname(path) or ".", os.path.dirname(os.path.realpath(path))}:
+        try:
+            found.update(n for n in os.listdir(directory) if n.startswith(lib_config.sidecar_basename))
+        except OSError as exc:
+            message = "Unable to inspect the database directory for plaintext sidecar files"
+            if config.REFUSE_SIDECAR:
+                raise RuntimeError(message) from exc
+            logger.warning(message)
     if not found:
         return
     message = (
