@@ -184,7 +184,7 @@ No authentication is required. Use `/health` for liveness probes and Docker `HEA
 | `403` | Key lacks the operation or the name is outside its prefixes (writes). |
 | `404` | Secret not found (or outside the key's scope, for reads). |
 | `405` | Server is read-only. |
-| `409` | `invalidate-api-key-cache`: the key source could not be loaded; the previous keys are still active. |
+| `409` | `invalidate-api-key-cache`: the key source could not be loaded. Default mode retains the previous keys. Strict mode rejects requests while the policy is unavailable. |
 | `413` | Body too large. |
 | `422` | Request body/query failed validation. The body lists only `loc`, `msg`, `type` - submitted values (secrets) are never echoed. |
 | `429` | Too many failed authentications, or rate limit exceeded (`Retry-After` says when to retry). |

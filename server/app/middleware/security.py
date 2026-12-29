@@ -16,10 +16,12 @@ The principal found here is stored in ``scope["state"]["principal"]`` for the ro
 """
 
 import logging
+import threading
 import time
 from collections.abc import MutableMapping
 from typing import Any, Awaitable, Callable, Optional
 
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
@@ -78,6 +80,21 @@ def _authenticate(raw_headers: list[tuple[bytes, bytes]]) -> Optional[Principal]
         raise _KeyStoreUnavailable from None
 
 
+# Keep the throttle decision and failure record atomic across worker threads.
+_auth_lock = threading.Lock()
+
+
+def _check_access(bucket: str, headers: list[tuple[bytes, bytes]]) -> tuple[int, Optional[Principal]]:
+    with _auth_lock:
+        retry_after = auth_failures.retry_after(bucket)
+        if retry_after:
+            return retry_after, None
+        principal = _authenticate(headers)
+        if principal is None:
+            auth_failures.record_failure(bucket)
+        return 0, principal
+
+
 class SecurityMiddleware:
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
         self.app = app
@@ -113,20 +130,22 @@ class SecurityMiddleware:
             # 1) authentication + throttling for everything except the public paths. There is deliberately no
             #    await between asking "is this client blocked?" and recording a failure.
             if scope["path"] not in public_paths():
-                retry_after = auth_failures.retry_after(bucket)
+                try:
+                    if config.STRICT_KEY_RELOAD and config.API_KEYS_FILE:
+                        # A slow Secret mount must not block the event loop (including liveness probes).
+                        retry_after, principal = await run_in_threadpool(_check_access, bucket, raw_headers)
+                    else:
+                        retry_after, principal = _check_access(bucket, raw_headers)
+                except _KeyStoreUnavailable:
+                    await reply({"detail": "Service temporarily unavailable"}, 503)
+                    return
                 if retry_after:
                     logger.warning("Throttled %s %s from %s (too many failed authentications)", method, path, client)
                     await reply(
                         {"detail": "Too many failed authentication attempts"}, 429, {"Retry-After": str(retry_after)}
                     )
                     return
-                try:
-                    principal = _authenticate(raw_headers)
-                except _KeyStoreUnavailable:
-                    await reply({"detail": "Service temporarily unavailable"}, 503)
-                    return
                 if principal is None:
-                    auth_failures.record_failure(bucket)
                     await reply({"detail": "Authentication failed"}, 401)
                     return
                 status["principal"] = principal

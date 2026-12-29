@@ -183,3 +183,40 @@ def test_policy_changed_during_read_is_never_published(configure, tmp_path, monk
     with pytest.raises(ValueError, match="changed during read"):
         api_keys.get_key_policy()
     assert api_keys._policy is None
+
+
+def test_strict_auth_runs_off_loop_and_throttles(make_client, tmp_path, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "keys"
+    path.write_text("fixture_" * 6)
+    client = make_client(API_KEY=None, API_KEYS_FILE=str(path), STRICT_KEY_RELOAD=True, AUTH_FAIL_LIMIT=2)
+    original = api_keys.get_key_policy
+
+    def check_worker():
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return original()
+
+    monkeypatch.setattr(api_keys, "get_key_policy", check_worker)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = pool.map(lambda _: client.get("/api/v1/credentials", headers=auth("wrong")).status_code, range(6))
+        assert sorted(results) == [401, 401, 429, 429, 429, 429]
+
+
+def test_strict_admin_reload_error_does_not_claim_old_keys_work(make_client, tmp_path, monkeypatch):
+    path = tmp_path / "keys"
+    key = "fixture_" * 6
+    path.write_text(key)
+    client = make_client(API_KEY=None, API_KEYS_FILE=str(path), STRICT_KEY_RELOAD=True)
+
+    def unavailable():
+        path.unlink()
+        return api_keys.reload_key_policy_now()
+
+    monkeypatch.setattr("app.routers.admin.reload_key_policy_now", unavailable)
+    response = client.post("/api/v1/admin/invalidate-api-key-cache", headers=auth(key))
+    assert response.status_code == 409
+    assert "previous keys are still active" not in response.json()["detail"]
+    assert client.get("/ready").status_code == 503
