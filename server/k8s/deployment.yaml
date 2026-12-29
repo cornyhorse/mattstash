@@ -3,8 +3,9 @@
 #   * MATTSTASH_ALLOW_WRITES is "false": POST/DELETE answer 405 and nothing ever writes the database.
 #   * The database is mounted from a Secret (mattstash-db): read-only by construction, identical in
 #     every replica. Update the Secret to roll out a new database; see secret.example.yaml.
-#   * The master password and API keys come from a second Secret (mattstash-secrets) mounted at a
-#     different path, so the data volume alone is never enough to open the database.
+#   * The master password and the policy file (principals, token hashes, grants) come from a second
+#     Secret (mattstash-secrets) mounted at a different path, so the data volume alone is never enough
+#     to open the database.
 #
 # For a server that accepts writes use writable/deployment.yaml INSTEAD of this file (single replica,
 # strategy Recreate, PersistentVolumeClaim). Never combine write mode with more than one replica.
@@ -62,6 +63,8 @@ spec:
       containers:
         - name: mattstash-api
           # Pin a released version tag (or, better, a digest: ghcr.io/cornyhorse/mattstash@sha256:...).
+          # ghcr.io/cornyhorse/mattstash is private: unless you can pull it, build the image from the release tag,
+          # push it to your own registry and put that reference here (k8s/README.md, "Pick the image").
           # Never use :latest - a restart or a new node could silently pull different code.
           # v0.2.0 is the first release with the read-only mode and the /ready endpoint used here.
           image: ghcr.io/cornyhorse/mattstash:v0.2.0

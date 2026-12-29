@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 from mattstash import Credential, MattStash, serialize_credential
+from mattstash.authz import edit_policy
+from mattstash.authz.legacy import _parse_v1_json
 from mattstash.utils.exceptions import InvalidCredentialError
 from packaging.requirements import Requirement
 from pykeepass import PyKeePass
@@ -17,9 +19,8 @@ from app.main import _check_sidecar
 from app.models.requests import CreateCredentialRequest
 from app.routers.credentials import _normalize_credential
 from app.security import api_keys
-from app.security.api_keys import _parse_policy_json
 
-from .conftest import auth
+from .conftest import FULL_KEY, auth
 
 
 @pytest.fixture
@@ -46,7 +47,7 @@ def test_missing_password_has_valid_response(vault):
 def test_unknown_policy_field_rejected():
     policy = [{"id": "sample", "key": "fixture_" * 6, "prefix": ["sample-"]}]
     with pytest.raises(ValueError):
-        _parse_policy_json(json.dumps(policy))
+        _parse_v1_json(json.dumps(policy), 32)
 
 
 def test_explicit_mask_wins():
@@ -85,9 +86,9 @@ def test_fastapi_lock_satisfies_input():
 def test_policy_rejects_unknown_wrapper_fields_and_null_scope():
     entry = {"id": "app", "key": "fixture_" * 6}
     with pytest.raises(ValueError, match="unknown"):
-        _parse_policy_json(json.dumps({"keys": [entry], "prefixes": ["app-"]}))
+        _parse_v1_json(json.dumps({"keys": [entry], "prefixes": ["app-"]}), 32)
     with pytest.raises(ValueError, match="prefixes"):
-        _parse_policy_json(json.dumps([dict(entry, prefixes=None)]))
+        _parse_v1_json(json.dumps([dict(entry, prefixes=None)]), 32)
 
 
 def test_strict_sidecar_checks_resolved_parent(configure, db_path, tmp_path):
@@ -114,20 +115,25 @@ def test_sidecar_inspection_failure(configure, monkeypatch, caplog):
 
 def test_strict_replicas_follow_separate_mount_updates(make_client, tmp_path, monkeypatch):
     # Simulate two independent process caches and a delayed Secret projection.
-    old, new = "old_fixture_" * 4, "new_fixture_" * 4
     a, b = tmp_path / "a", tmp_path / "b"
-    for path in (a, b):
-        path.write_text(old)
-    client = make_client(API_KEY=None, API_KEYS_FILE=str(a), STRICT_KEY_RELOAD=True)
-    cached_b = api_keys.load_key_policy()
+    with edit_policy(a, create=True) as ed:
+        ed.add_principal("admin", "human-device", admin=True)
+        old_token, old = ed.issue_token("admin")
+    b.write_bytes(a.read_bytes())
+    client = make_client(POLICY_FILE=str(a), STRICT_KEY_RELOAD=True)
+    monkeypatch.setattr(Config, "POLICY_FILE", str(b))
+    cached_b = api_keys.load_auth_state()
+    monkeypatch.setattr(Config, "POLICY_FILE", str(a))
     endpoint = "/api/v1/admin/invalidate-api-key-cache"
-    a.write_text(new)
+    with edit_policy(a) as ed:
+        _, new = ed.issue_token("admin")
+        ed.revoke_token("admin", old_token.id)
     assert client.get("/api/v1/credentials", headers=auth(old)).status_code == 401
     revision = client.post(endpoint, headers=auth(new)).json()["file_revision"]
     assert revision == hashlib.sha256(a.read_bytes()).hexdigest()
 
-    monkeypatch.setattr(Config, "API_KEYS_FILE", str(b))
-    monkeypatch.setattr(api_keys, "_policy", cached_b)
+    monkeypatch.setattr(Config, "POLICY_FILE", str(b))
+    monkeypatch.setattr(api_keys, "_state", cached_b)
     assert client.post(endpoint, headers=auth(old)).json()["file_revision"] != revision
     b.unlink()
     assert client.get("/ready").status_code == 503
@@ -135,7 +141,7 @@ def test_strict_replicas_follow_separate_mount_updates(make_client, tmp_path, mo
     b.write_text("{")
     assert client.get("/api/v1/credentials", headers=auth(old)).status_code == 503
     replacement = tmp_path / "new"
-    replacement.write_text(new)
+    replacement.write_bytes(a.read_bytes())
     replacement.replace(b)
     assert client.get("/api/v1/credentials", headers=auth(old)).status_code == 401
     assert client.get("/ready").status_code == 200
@@ -177,39 +183,36 @@ def test_server_lock_satisfies_all_runtime_inputs():
 def test_policy_changed_during_read_is_never_published(configure, tmp_path, monkeypatch):
     path = tmp_path / "keys"
     path.write_text("fixture_" * 6)
-    configure(API_KEYS_FILE=str(path), API_KEY=None, STRICT_KEY_RELOAD=True)
-    signatures = iter([(1,), (2,)])
-    monkeypatch.setattr(api_keys, "_signature", lambda _stat: next(signatures))
+    configure(POLICY_FILE=str(path), STRICT_KEY_RELOAD=True)
+    signatures = iter([(1,), (1,), (2,)])
+    monkeypatch.setattr(api_keys, "_file_signature", lambda _stat: next(signatures))
     with pytest.raises(ValueError, match="changed during read"):
-        api_keys.get_key_policy()
-    assert api_keys._policy is None
+        api_keys.get_auth_state()
+    assert api_keys._state is None
 
 
-def test_strict_auth_runs_off_loop_and_throttles(make_client, tmp_path, monkeypatch):
+def test_strict_auth_runs_off_loop_and_throttles(make_client, monkeypatch):
     import asyncio
     from concurrent.futures import ThreadPoolExecutor
 
-    path = tmp_path / "keys"
-    path.write_text("fixture_" * 6)
-    client = make_client(API_KEY=None, API_KEYS_FILE=str(path), STRICT_KEY_RELOAD=True, AUTH_FAIL_LIMIT=2)
-    original = api_keys.get_key_policy
+    client = make_client(STRICT_KEY_RELOAD=True, AUTH_FAIL_LIMIT=2)
+    original = api_keys.get_auth_state
 
     def check_worker():
         with pytest.raises(RuntimeError, match="no running event loop"):
             asyncio.get_running_loop()
         return original()
 
-    monkeypatch.setattr(api_keys, "get_key_policy", check_worker)
+    monkeypatch.setattr(api_keys, "get_auth_state", check_worker)
     with ThreadPoolExecutor(max_workers=6) as pool:
         results = pool.map(lambda _: client.get("/api/v1/credentials", headers=auth("wrong")).status_code, range(6))
         assert sorted(results) == [401, 401, 429, 429, 429, 429]
 
 
-def test_strict_admin_reload_error_does_not_claim_old_keys_work(make_client, tmp_path, monkeypatch):
-    path = tmp_path / "keys"
-    key = "fixture_" * 6
-    path.write_text(key)
-    client = make_client(API_KEY=None, API_KEYS_FILE=str(path), STRICT_KEY_RELOAD=True)
+def test_strict_admin_reload_error_does_not_claim_old_keys_work(make_client, default_policy, monkeypatch):
+    path = Path(default_policy)
+    key = FULL_KEY
+    client = make_client(STRICT_KEY_RELOAD=True)
 
     def unavailable():
         path.unlink()
@@ -220,3 +223,27 @@ def test_strict_admin_reload_error_does_not_claim_old_keys_work(make_client, tmp
     assert response.status_code == 409
     assert "previous keys are still active" not in response.json()["detail"]
     assert client.get("/ready").status_code == 503
+
+
+def test_replacement_during_policy_parse_is_not_published(configure, default_policy, monkeypatch):
+    configure(STRICT_KEY_RELOAD=True)
+    parse = api_keys.parse_policy
+    path = Path(default_policy)
+
+    def swap(text):
+        replacement = path.with_suffix(".new")
+        replacement.write_text(text)
+        replacement.replace(path)
+        return parse(text)
+
+    monkeypatch.setattr(api_keys, "parse_policy", swap)
+    with pytest.raises(ValueError, match="replaced"):
+        api_keys.get_auth_state()
+    assert api_keys._state is None
+
+
+def test_strict_policy_rejects_invalid_encoding(make_client, default_policy):
+    client = make_client(STRICT_KEY_RELOAD=True)
+    Path(default_policy).write_bytes(b"\xff")
+    assert client.get("/ready").status_code == 503
+    assert client.get("/api/v1/credentials", headers=auth()).status_code == 503

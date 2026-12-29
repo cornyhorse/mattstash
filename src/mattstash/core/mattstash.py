@@ -41,6 +41,7 @@ from ..utils.exceptions import (
     DatabaseAccessError,
     DatabaseExistsError,
     DatabaseLockError,
+    DatabaseLockTimeoutError,
     DatabaseNotFoundError,
     InvalidCredentialError,
     MattStashError,
@@ -100,6 +101,7 @@ def _reset_locks_in_child() -> None:  # pragma: no cover - runs only in a forked
     for instance in list(_INSTANCES):
         instance._write_mutex = threading.RLock()
         instance._lock = threading.RLock()
+        instance._snapshot = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -145,6 +147,7 @@ class MattStash:
         # Initialized on first use
         self._credential_store: Optional[CredentialStore] = None
         self._entry_manager: Optional[EntryManager] = None
+        self._snapshot: Optional[EntryManager] = None
 
         # Initialize helper components for backward compatibility
         self._db_url_builder = DatabaseUrlBuilder(self)
@@ -323,7 +326,22 @@ class MattStash:
     def _read(self) -> Iterator[EntryManager]:
         """Context for read operations (thread-safe, sees external changes)."""
         with self._lock:
-            yield self._fresh()
+            yield self._snapshot if self._snapshot is not None else self._fresh()
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Pin one database revision for a synchronous group of reads on this instance.
+
+        The reentrant lock excludes other threads. An external replacement becomes visible
+        on the first read after exit. Never write, reload or await inside this context.
+        """
+        with self._read() as manager:
+            previous = self._snapshot
+            self._snapshot = manager
+            try:
+                yield
+            finally:
+                self._snapshot = previous
 
     @contextlib.contextmanager
     def _exclusive(self) -> Iterator[None]:
@@ -337,7 +355,7 @@ class MattStash:
             # Report the real problem (and don't litter a lock file) before locking anything.
             raise DatabaseNotFoundError(self._not_found_message())
         if not self._write_mutex.acquire(timeout=self._lock_timeout):
-            raise DatabaseLockError(
+            raise DatabaseLockTimeoutError(
                 f"Timed out after {self._lock_timeout:.0f}s waiting for another writer in this process"
             )
         try:
@@ -355,7 +373,7 @@ class MattStash:
                 # file the path resolves to now, otherwise two writers could write one database under two locks.
                 self._file_lock.release()
                 if time.monotonic() >= deadline:
-                    raise DatabaseLockError(
+                    raise DatabaseLockTimeoutError(
                         f"Timed out after {self._lock_timeout:.0f}s: the database path kept changing while waiting"
                     )
             try:
@@ -416,9 +434,12 @@ class MattStash:
         tags: Optional[List[str]] = None,
         version: Optional[int] = None,
         autoincrement: bool = True,
+        allow_slash: Optional[bool] = None,
     ) -> Optional[CredentialResult]:
         """
         Create or update an entry.
+
+        A ``/`` in ``title`` is refused unless ``allow_slash`` is true (default: ``MATTSTASH_ALLOW_SLASH_NAMES``).
 
         Modes:
           - Simple: 'value' is stored in the password field. Notes and tags are optional.
@@ -427,7 +448,7 @@ class MattStash:
         If versioning is used, the entry is stored as <title>@<version> (zero-padded).
         """
         # Validate before taking any lock or touching state.
-        validate_credential_title(title)
+        validate_credential_title(title, allow_slash=allow_slash)
         validate_username(username)
         validate_url(url)
         validate_notes(notes)
@@ -443,6 +464,7 @@ class MattStash:
                 tags=tags,
                 version=version,
                 autoincrement=autoincrement,
+                allow_slash=allow_slash,
             )
 
     def list_versions(self, title: str) -> List[str]:
@@ -452,6 +474,19 @@ class MattStash:
         validate_lookup_title(title)
         with self._read() as manager:
             return manager.list_versions(title)
+
+    def tags_of(self, title: str) -> Optional[List[str]]:
+        """The tags of the latest version of ``title`` (``[]`` if untagged), or None if there is no such entry.
+
+        Cheaper than ``list()`` (no pass over every entry's fields), and unlike ``get()`` it also answers for a
+        password-only entry, for which ``get()`` returns a bare dict without tags.
+        """
+        validate_lookup_title(title)
+        with self._read() as manager:
+            resolved = manager.resolve_entry(title)
+            if resolved is None:
+                return None
+            return list(resolved[0].tags or [])
 
     def delete(self, title: str, version: Optional[int] = None) -> bool:
         """

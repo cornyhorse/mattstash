@@ -33,3 +33,17 @@ def test_sidecar_setup_and_rotation_reject_unreadable_values(tmp_path):
             vault.rotate_password(password)
         assert MattStash(path, "fixture").list() == []
         assert (tmp_path / ".mattstash.txt").read_text() == "fixture"
+
+
+def test_nested_read_snapshot_releases_on_error(tmp_path):
+    path = str(tmp_path / "snapshot.kdbx")
+    reader = MattStash.create(path, "fixture")
+    reader.put("sample", value="first", tags=["before"])
+    writer = MattStash(path, "fixture")
+    with pytest.raises(RuntimeError, match="cancelled"), reader.read_snapshot():
+        writer.put("sample", value="second", tags=["after"])
+        with reader.read_snapshot():
+            assert reader.tags_of("sample") == ["before"]
+        assert reader.get("sample", show_password=True)["value"] == "first"
+        raise RuntimeError("cancelled")
+    assert reader.tags_of("sample") == ["after"]
