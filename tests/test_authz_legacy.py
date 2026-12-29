@@ -218,3 +218,22 @@ def test_editor_import_v1_saves_and_reports_names(tmp_path) -> None:
     assert policy.revision == 1 and not policy.principal("root").admin  # type: ignore[union-attr]
     with pytest.raises(PolicyError, match="already exists"), edit_policy(path, now=NOW) as editor:
         editor.import_v1(v1_text(), MIN, "human-device")
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"keys": [{"id": "svc", "key": K1}], "prefixes": ["app-"]},
+        [{"id": "svc", "key": K1, "prefix": ["app-"]}],
+        [{"id": "svc", "key": K1, "prefixes": None}],
+    ],
+)
+def test_invalid_v1_scope_never_changes_destination(tmp_path, invalid):
+    path = tmp_path / "policy.json"
+    with edit_policy(path, create=True) as editor:
+        editor.add_principal("existing", "human-device", admin=True)
+        editor.issue_token("existing")
+    before = path.read_bytes()
+    with pytest.raises(PolicyError, match=r"unknown|prefixes"), edit_policy(path) as editor:
+        editor.import_v1(json.dumps(invalid), MIN, "human-device")
+    assert path.read_bytes() == before

@@ -60,17 +60,16 @@ class EntryManager:
             pending.extend(group.subgroups)
         return [e for e in entries if e.uuid not in trashed]
 
-    def _scan(self, title: str) -> tuple[Optional[Entry], list[tuple[int, Entry]]]:
-        """Single pass over the database: (exact-title entry, [(version, entry), ...])."""
-        exact: Optional[Entry] = None
+    def _scan(self, title: str) -> tuple[list[Entry], list[tuple[int, Entry]]]:
+        """Single pass over the database: (all exact-title entries, [(version, entry), ...])."""
+        exact: list[Entry] = []
         versions: list[tuple[int, Entry]] = []
         for entry in self._live_entries():
             entry_title = entry.title
             if entry_title is None:
                 continue
             if entry_title == title:
-                if exact is None:
-                    exact = entry
+                exact.append(entry)
                 continue
             number = parse_version_suffix(entry_title, title)
             if number is not None:
@@ -92,8 +91,8 @@ class EntryManager:
         if versions:
             number, entry = max(versions, key=lambda t: t[0])
             return entry, self.version_manager.format_version(number)
-        if exact is not None:
-            return exact, None
+        if exact:
+            return exact[0], None
         return None
 
     def _new_entry(self, title: str) -> Entry:
@@ -257,6 +256,9 @@ class EntryManager:
         if version is not None and (not isinstance(version, int) or isinstance(version, bool) or version < 0):
             raise InvalidCredentialError("Version must be a non-negative integer")
 
+        if value is not None and any(field is not None for field in (username, password, url)):
+            raise InvalidCredentialError("value cannot be combined with username, password, or url")
+
         # Determine target entry (and its version) from a single scan of the database
         exact, versions = self._scan(title)
         entry: Optional[Entry]
@@ -274,22 +276,13 @@ class EntryManager:
             entry_title = self.version_manager.get_versioned_title(title, next_version)
         else:
             vstr = None
-            entry = exact
+            entry = exact[0] if exact else None
             entry_title = title
 
         if entry is None:
             entry = self._new_entry(entry_title)
 
-        # Decide mode: simple vs full credential
-        simple_mode = (
-            value is not None
-            and username is None
-            and password is None
-            and url is None
-            and (tags is None or len(tags) == 0)
-        )
-
-        if simple_mode:
+        if value is not None:
             return self._put_simple_entry(entry, title, value, notes, tags, vstr)
         else:
             return self._put_full_entry(entry, title, username, password, url, notes, tags, vstr)
@@ -381,7 +374,7 @@ class EntryManager:
     def delete_entry(self, title: str, version: Optional[int] = None) -> bool:
         """Delete an entry. Returns True if something was deleted, False if nothing matched.
 
-        Without ``version`` the unversioned entry *and every* ``title@<version>`` entry are
+        Without ``version`` all unversioned matches *and every* ``title@<version>`` entry are
         removed, so a deleted secret can no longer be read through an older version.
         With ``version`` only that version is removed.
 
@@ -391,7 +384,7 @@ class EntryManager:
         if version is not None:
             targets = [e for n, e in versions if n == version]
         else:
-            targets = ([exact] if exact is not None else []) + [e for _n, e in versions]
+            targets = exact + [e for _n, e in versions]
         if not targets:
             logger.info(f"Entry not found: {title}")
             return False

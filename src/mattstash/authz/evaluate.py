@@ -77,6 +77,23 @@ def evaluate(
     return _decide(policy.grants_for(principal.name), principal, action, name, _tag_set(tags), moment)
 
 
+def visibility(
+    policy: Policy,
+    principal: Principal,
+    action: str,
+    items: Iterable[tuple[str, Iterable[str]]],
+    now: Optional[datetime] = None,
+) -> list[bool]:
+    """One decision per input record, even for duplicate titles with different tags."""
+    _check_action(action)
+    moment = utcnow() if now is None else now
+    grants = policy.grants_for(principal.name)
+    return [
+        not principal.disabled and _decide(grants, principal, action, name, _tag_set(tags), moment).allowed
+        for name, tags in items
+    ]
+
+
 def visible(
     policy: Policy,
     principal: Principal,
@@ -85,12 +102,9 @@ def visible(
     now: Optional[datetime] = None,
 ) -> list[str]:
     """The names from ``(name, tags)`` pairs the principal may do ``action`` on, in input order (list/search filter)."""
-    _check_action(action)
-    if principal.disabled:
-        return []
-    moment = utcnow() if now is None else now
-    grants = policy.grants_for(principal.name)
-    return [name for name, tags in items if _decide(grants, principal, action, name, _tag_set(tags), moment).allowed]
+    records = list(items)
+    decisions = visibility(policy, principal, action, records, now)
+    return [name for (name, _), allowed in zip(records, decisions, strict=True) if allowed]
 
 
 def explain(

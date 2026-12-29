@@ -49,6 +49,7 @@ services:
       # the policy file (principals, token hashes, grants).
       KDBX_PASSWORD_FILE: /secrets/kdbx_password.txt
       MATTSTASH_POLICY_FILE: /policy/policy.json
+      MATTSTASH_STRICT_KEY_RELOAD: "${MATTSTASH_STRICT_KEY_RELOAD:-true}"
       # Read-only mode (the default). Anything but "true" keeps writes off.
       MATTSTASH_ALLOW_WRITES: "false"
       MATTSTASH_LOG_LEVEL: "${MATTSTASH_LOG_LEVEL:-info}"

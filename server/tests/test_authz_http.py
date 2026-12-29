@@ -622,3 +622,71 @@ def test_an_imported_key_of_an_admin_keeps_every_admin_endpoint(make_client, pol
     assert client.get("/api/v1/admin/grants", headers=auth(key)).status_code == 200
     check = {"principal": "hermes", "action": "read", "name": "firefly.x"}
     assert client.post("/api/v1/admin/check", json=check, headers=auth(key)).json()["allowed"] is True
+
+
+def test_duplicate_titles_keep_each_records_grants(make_client, db_path, policy_path, policy_tokens):
+    from pykeepass import PyKeePass
+
+    from .conftest import DB_PASSWORD
+
+    vault = PyKeePass(str(db_path), password=DB_PASSWORD)
+    for tag in ("private", "shared"):
+        group = vault.add_group(vault.root_group, tag)
+        vault.add_entry(group, "duplicate", tag, tag + "-value", tags=[tag])
+    vault.save()
+    client = make_client(POLICY_FILE=policy_path)
+    headers = auth(policy_tokens["hermes"])
+    for reveal in (True, False):
+        response = client.get("/api/v1/credentials", params={"show_password": reveal}, headers=headers).json()
+        assert response["count"] == 1
+        item = response["credentials"][0]
+        assert item["username"] == "shared"
+        assert item["password"] == ("shared-value" if reveal else "*****")
+    assert client.get("/api/v1/search?q=duplicate", headers=headers).json()["results"] == [
+        {"name": "duplicate", "tags": ["shared"]}
+    ]
+
+    # Listing both titles does not confer read permission on the private record.
+    from mattstash.authz import edit_policy
+
+    with edit_policy(policy_path) as editor:
+        editor.add_grant("hermes", key="duplicate", actions=["list"])
+    rows = client.get("/api/v1/credentials?show_password=true", headers=headers).json()["credentials"]
+    assert sorted(c["password"] for c in rows) == ["*****", "shared-value"]
+    assert next(c for c in rows if c["password"] == "*****")["username"] is None
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "credentials/item?show_password=true",
+        "credentials/item?version=1&show_password=true",
+        "credentials/item/versions",
+        "db-url/item?database=d&mask_password=false",
+    ],
+)
+def test_tag_and_data_share_a_revision(route, make_client, seed, policy_path, policy_tokens, monkeypatch):
+    from app.dependencies import get_mattstash
+
+    writer = seed(
+        item={"username": "test", "password": "visible", "url": "localhost:5432", "tags": ["shared"], "version": 1}
+    )
+    client = make_client(POLICY_FILE=policy_path)
+    reader = get_mattstash()
+    original = reader.tags_of
+
+    def replace_after_tags(name):
+        tags = original(name)
+        writer.put(name, username="test", password="private", url="localhost:5432", tags=["hidden"], version=1)
+        writer.put(name, value="private", tags=["hidden"], version=2)
+        return tags
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reader, "tags_of", replace_after_tags)
+        response = client.get("/api/v1/" + route, headers=auth(policy_tokens["hermes"]))
+    assert response.status_code == 200
+    if route.endswith("/versions"):
+        assert response.json()["versions"] == ["0000000001"]
+    else:
+        assert "visible" in response.text and "private" not in response.text
+    assert client.get("/api/v1/" + route, headers=auth(policy_tokens["hermes"])).status_code == 404

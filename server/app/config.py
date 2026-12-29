@@ -59,6 +59,7 @@ class Config:
     # API Security
     # Shortest key `token import` accepts through the admin API (never below 16).
     MIN_KEY_LENGTH: int = _get_int_env("MATTSTASH_MIN_KEY_LENGTH", 32, minimum=16, maximum=256)
+    STRICT_KEY_RELOAD: bool = _get_bool_env("MATTSTASH_STRICT_KEY_RELOAD")
     # Principals, tokens and grants (docs/design/principals-and-grants.md). REQUIRED: the server does not start
     # without it (MATTSTASH_API_KEY, MATTSTASH_API_KEYS_FILE and MATTSTASH_REQUIRE_SCOPED_KEYS were removed in 0.3).
     POLICY_FILE: Optional[str] = (os.getenv("MATTSTASH_POLICY_FILE") or "").strip() or None

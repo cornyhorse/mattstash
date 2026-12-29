@@ -25,6 +25,7 @@ volume holding the `.kdbx`. The server's 0.2 key settings were removed in 0.3 (s
 |----------|---------|---------|
 | `MATTSTASH_DB_PATH` | `/data/mattstash.kdbx` | The KeePass database. **Must already exist**; the server never creates one (`mattstash setup`). |
 | `KDBX_PASSWORD` / `KDBX_PASSWORD_FILE` | - | Database master password (one is required). The sidecar file is *not* read by the server. |
+| `MATTSTASH_STRICT_KEY_RELOAD` | `false` | Fail closed on policy errors. Enabled in the Compose and Kubernetes examples. Recommended on all replicas. |
 | `MATTSTASH_POLICY_FILE` | - (**required**) | JSON policy of principals, tokens and grants. The server does not start without it, or when it holds no usable credential. The admin API answers `503` without it. Keep it off the data volume; mount its directory (writable if the admin API should change it). |
 | `MATTSTASH_ACCESS_LOG_FILE` | - | Also write the access log (JSON lines) to this file, created `0600`. Unset: stdout only. A failed write refuses the request with `503` unless `MATTSTASH_ACCESS_LOG_FAIL_OPEN` is set. |
 | `MATTSTASH_ACCESS_LOG_FAIL_OPEN` | `false` | `true`: a failed access-log file write is logged as an error and the request proceeds (the stdout line is still written, marked `"error":"access-log-write-failed"`). `/ready` and `/api/ready` answer `503` while the file sink is failing, in both modes. |
@@ -144,6 +145,18 @@ Off by default: a name containing `/` is a `404` on every route and is not liste
   read the principal may not make is the same `404` as a missing name.
 - `?prefix=cloud/` filters the list.
 
+### Policy reload and revocation
+
+Every authenticated request checks the mounted policy metadata in a worker thread. On replacement the
+server parses one stable file and computes its SHA-256 from those same bytes. Strict mode returns 503 for
+unavailable, invalid or changing policies and fails readiness until recovery. Liveness remains independent.
+Without strict mode a failed reload can continue serving previously granted access. Both modes require a
+valid policy at startup.
+
+`POST /admin/invalidate-api-key-cache` returns `scope: process` and `file_revision`. Verify the expected
+SHA-256 and readiness independently on every replica. A delayed mount can still accept an old token.
+See the [per-pod procedure](../k8s/README.md#verify-key-revocation).
+
 ### Admin API
 
 Admin routes need an admin token. Mutations are limited to 30 requests per minute, reads to 60. After each successful
@@ -166,7 +179,8 @@ change the server reloads its policy at once.
 | `DELETE /admin/grants/{grant_id}` | Remove a grant. |
 | `POST /admin/check` | Explain a decision: `{"principal", "action", "name", "tags"?}` → `{"allowed", "reason", "grant"}`. |
 | `GET /admin/access-log?principal=&decision=&since=&limit=` | Read the access log: `decision` is `allowed` or `denied`, `since` a duration (`24h`) or a time, `limit` 1 to 1000 (default 100). Returns `{"records", "count"}`. |
-| `POST /admin/reload`, `POST /admin/invalidate-api-key-cache` | Reload the policy now. Both need an admin principal. |
+| `POST /admin/reload` | Reload the vault. |
+| `POST /admin/invalidate-api-key-cache` | Reload this process’s policy and return its revision. |
 
 Empty query values (`?principal=`, `?decision=`, `?since=`) mean "not given". A grant's `expires` must be in the future,
 like a token's. A change is checked before it is saved: the server builds the complete state from the edited policy
@@ -183,15 +197,11 @@ cannot load, `503` when `MATTSTASH_POLICY_FILE` is not set (or, for `GET /admin/
 **Early warning.** When every usable admin token expires within 14 days, the server logs a warning at startup and after
 each policy load (`admin_expiry_warning`). The lockout rule itself looks one hour ahead.
 
-**A change that is saved but cannot be activated.** After every change the server reloads the policy. If that
-reload fails (because of a race or an I/O error, since the change was checked before it was saved) the change is already
-in the policy file but the previous policy is still in force. Changes that take access away (revoking a token, disabling or removing a principal, `admin:
-false`, removing a grant) then answer `409 {"detail": "Saved to the policy file but NOT active: the server could not
-load the saved policy (see the server log). The previous policy is still in force."}`, so nobody believes a token is
-revoked while it still works; fix the source and call `POST /admin/invalidate-api-key-cache`. Other
-changes (adding a principal or grant, issuing or rotating a token, enabling, a description) answer normally, with a `"warning"` of
-the same text in the body and the header `X-Policy-Active: false`; an issued or rotated token is still in the response (a rotation is not refused, because its new token is shown only
-once; the old token keeps working until the reload succeeds).
+**Saved changes that fail activation.** A policy write can succeed even if the subsequent reload fails.
+Access reductions then return 409. Other mutations return a warning and `X-Policy-Active: false` so a
+newly issued token can still be captured once. In compatibility mode the prior policy may still grant
+access. Strict mode refuses requests while the policy cannot be loaded. Repair the file and verify every
+replica before treating revocation as complete.
 
 The CLI wraps these routes: see [`mattstash admin`](../../docs/cli-reference.md#admin---principals-tokens-grants-and-the-access-log).
 
@@ -252,7 +262,7 @@ No authentication is required. Use `/health` for liveness probes and Docker `HEA
 | `403` | The principal lacks the operation (writes, admin). |
 | `404` | Secret not found (or outside the principal's grants, for reads). |
 | `405` | Server is read-only. |
-| `409` | `invalidate-api-key-cache`: the policy could not be loaded; the previous policy is still active. Admin API: the policy file is read-only, the change would leave a policy the server cannot load (nothing saved), or an access-reducing change was saved but could not be activated (see above). |
+| `409` | `invalidate-api-key-cache`: the policy could not be loaded. Compatibility mode retains the previous policy. Admin API: the policy file is read-only, the change would leave a policy the server cannot load (nothing saved), or an access-reducing change was saved but could not be activated (see above). |
 | `413` | Body too large. |
 | `422` | Request body/query failed validation. The body lists only `loc`, `msg`, `type` - submitted values (secrets) are never echoed. |
 | `429` | Too many failed authentications, or rate limit exceeded (`Retry-After` says when to retry). |

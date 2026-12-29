@@ -12,6 +12,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from mattstash import MattStash
 from mattstash.authz import Policy, Principal, admin_decision, evaluate, is_valid_token_id
 from mattstash.authz.models import utcnow
+from starlette.concurrency import run_in_threadpool
 
 from .accesslog import STATE_CHANGING, commit, note
 from .config import config
@@ -97,7 +98,7 @@ async def authenticate_request(
     result: Optional[AuthResult] = request.scope.get("state", {}).get("auth")
     if result is None:
         try:
-            result = authenticate(x_api_key)
+            result = await run_in_threadpool(authenticate, x_api_key)
         except Exception as exc:  # key store unusable (e.g. unreadable file on first load): not the caller's fault
             logger.error("API key store unavailable: %s", type(exc).__name__)
             raise HTTPException(

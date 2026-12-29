@@ -62,7 +62,7 @@ from ..utils.validation import (
 from .bootstrap import CreatedDatabase, DatabaseBootstrapper
 from .entry_manager import EntryManager
 from .env_vars import STANDARD_FIELDS, collect_env
-from .password_resolver import PasswordResolver, read_password_file
+from .password_resolver import PasswordResolver, read_password_file, validate_sidecar_password
 
 logger = get_logger(__name__)
 
@@ -101,6 +101,7 @@ def _reset_locks_in_child() -> None:  # pragma: no cover - runs only in a forked
     for instance in list(_INSTANCES):
         instance._write_mutex = threading.RLock()
         instance._lock = threading.RLock()
+        instance._snapshot = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -146,6 +147,7 @@ class MattStash:
         # Initialized on first use
         self._credential_store: Optional[CredentialStore] = None
         self._entry_manager: Optional[EntryManager] = None
+        self._snapshot: Optional[EntryManager] = None
 
         # Initialize helper components for backward compatibility
         self._db_url_builder = DatabaseUrlBuilder(self)
@@ -324,7 +326,22 @@ class MattStash:
     def _read(self) -> Iterator[EntryManager]:
         """Context for read operations (thread-safe, sees external changes)."""
         with self._lock:
-            yield self._fresh()
+            yield self._snapshot if self._snapshot is not None else self._fresh()
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Pin one database revision for a synchronous group of reads on this instance.
+
+        The reentrant lock excludes other threads. An external replacement becomes visible
+        on the first read after exit. Never write, reload or await inside this context.
+        """
+        with self._read() as manager:
+            previous = self._snapshot
+            self._snapshot = manager
+            try:
+                yield
+            finally:
+                self._snapshot = previous
 
     @contextlib.contextmanager
     def _exclusive(self) -> Iterator[None]:
@@ -425,8 +442,8 @@ class MattStash:
         A ``/`` in ``title`` is refused unless ``allow_slash`` is true (default: ``MATTSTASH_ALLOW_SLASH_NAMES``).
 
         Modes:
-          - Simple (credstash-like): only 'value' is provided -> stored in password field.
-          - Full credential: any of username/password/url/notes/tags provided -> stored accordingly.
+          - Simple: 'value' is stored in the password field. Notes and tags are optional.
+          - Full credential: omit 'value' when providing username, password or URL.
 
         If versioning is used, the entry is stored as <title>@<version> (zero-padded).
         """
@@ -608,11 +625,8 @@ class MattStash:
                 assert self._credential_store is not None
                 store = self._credential_store
                 sidecar_target = self._managed_sidecar(self.password)
-                if sidecar_target is not None and new_password != new_password.strip():
-                    raise InvalidCredentialError(
-                        "The new password has leading or trailing whitespace, which the sidecar password file "
-                        "cannot hold"
-                    )
+                if sidecar_target is not None:
+                    validate_sidecar_password(new_password)
                 if backup:
                     backup_path = self._copy_locked(None, False)
                 staged = stage_private_file(sidecar_target, new_password.encode()) if sidecar_target else None

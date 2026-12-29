@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from mattstash import MattStash
-from mattstash.authz import visible
+from mattstash.authz.evaluate import visibility
 from mattstash.authz.models import utcnow
 from mattstash.models.credential import Credential
 
@@ -72,7 +72,7 @@ def _normalize_credential(
       - dict with keys: name, version, value, notes (simple secret)
     """
     if isinstance(result, Credential):
-        pwd = result.password
+        pwd = result.password or ""
         return CredentialResponse(
             name=name,
             username=result.username,
@@ -83,7 +83,7 @@ def _normalize_credential(
         )
 
     # Simple-secret dict
-    value = result.get("value")
+    value = result.get("value") or ""
     return CredentialResponse(
         name=name,
         username=None,
@@ -102,8 +102,8 @@ def _normalize_credential(
 # Declared before the {name:namepath} routes: /credentials/a/versions is the versions of "a", not a credential.
 def _versions(request: Request, name: str, mattstash: MattStash, caller: Caller) -> VersionListResponse:
     require_valid_name(name)
-    authorize_name(request, caller, "read", "versions", name, mattstash=mattstash)
-    with translate_errors("versions"):
+    with translate_errors("versions"), mattstash.read_snapshot():
+        authorize_name(request, caller, "read", "versions", name, mattstash=mattstash)
         versions = mattstash.list_versions(name)
 
     if not versions:
@@ -154,9 +154,9 @@ def get_credential(
     - **show_password**: Whether to show the actual password (default: masked)
     """
     require_valid_name(name)
-    authorize_name(request, caller, "read", "get", name, mattstash=mattstash)
-    note(request, version=version)
-    with translate_errors("get"):
+    with translate_errors("get"), mattstash.read_snapshot():
+        authorize_name(request, caller, "read", "get", name, mattstash=mattstash)
+        note(request, version=version)
         credential = mattstash.get(name, show_password=True, version=version)
 
     if credential is None:
@@ -207,14 +207,14 @@ def list_credentials(
         if is_valid_name(c.credential_name) and (not prefix or c.credential_name.startswith(prefix))
     ]
     pairs = [(c.credential_name, c.tags) for c in candidates]
-    listed = set(visible(caller.policy, caller.principal, "list", pairs, now))
-    shown = [c for c in candidates if c.credential_name in listed]
-    readable = set(visible(caller.policy, caller.principal, "read", [(c.credential_name, c.tags) for c in shown], now))
+    listed = visibility(caller.policy, caller.principal, "list", pairs, now)
+    shown = [c for c, allowed in zip(candidates, listed, strict=True) if allowed]
+    readable = visibility(caller.policy, caller.principal, "read", [(c.credential_name, c.tags) for c in shown], now)
     credentials = [
         _normalize_credential(c.credential_name, c, show_password)
-        if c.credential_name in readable
+        if allowed
         else CredentialResponse(name=c.credential_name, password=_MASK, version=c.version)
-        for c in shown
+        for c, allowed in zip(shown, readable, strict=True)
     ]
     note(
         request,
@@ -257,10 +257,12 @@ def search_credentials(
         and (wanted is None or wanted in c.credential_name.casefold())
         and (tag is None or tag in c.tags)
     ]
-    allowed = set(
-        visible(caller.policy, caller.principal, "list", [(c.credential_name, c.tags) for c in matches], utcnow())
+    allowed = visibility(
+        caller.policy, caller.principal, "list", [(c.credential_name, c.tags) for c in matches], utcnow()
     )
-    results = [SearchResult(name=c.credential_name, tags=list(c.tags)) for c in matches if c.credential_name in allowed]
+    results = [
+        SearchResult(name=c.credential_name, tags=list(c.tags)) for c, ok in zip(matches, allowed, strict=True) if ok
+    ]
     note(request, action="list", route="search", key=q, tag=tag, decision="allowed", count=len(results))
     return SearchResponse(results=results, count=len(results))
 

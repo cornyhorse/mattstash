@@ -55,10 +55,15 @@ router = APIRouter()
 _READ_LIMIT = "60/minute"
 _WRITE_LIMIT = "30/minute"
 _READ_ONLY = "Policy file is read-only; edit it and POST /admin/invalidate-api-key-cache"
-_NOT_ACTIVE = (
-    "Saved to the policy file but NOT active: the server could not load the saved policy (see the server log). "
-    "The previous policy is still in force."
-)
+
+
+def _activation_warning() -> str:
+    prefix = (
+        "Saved to the policy file but NOT active: the server could not load the saved policy (see the server log). "
+    )
+    if config.STRICT_KEY_RELOAD:
+        return prefix + "Verify the active revision before relying on the change."
+    return prefix + "The previous policy is still in force."
 
 
 # ---------------------------------------------------------------------------
@@ -99,8 +104,7 @@ def force_reload(request: Request) -> dict[str, str]:
 def invalidate_keys(request: Request) -> dict[str, str | int]:
     """Re-read the policy file now and make the result the active policy.
 
-    Answers ``409`` if the file cannot be loaded (bad edit, unreadable file): the PREVIOUS policy is then still
-    active, so a token you meant to revoke may still work. Treat anything but 200 as "not revoked yet".
+    A 409 indicates a failed process-local reload. Strict mode refuses unavailable policies.
     """
     try:
         state = reload_key_policy_now()
@@ -108,10 +112,19 @@ def invalidate_keys(request: Request) -> dict[str, str | int]:
         logger.error("API key reload failed: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="API key reload failed; the previous keys are still active (see the server log)",
+            detail=(
+                "Policy reload failed; verify the mounted policy before retrying"
+                if config.STRICT_KEY_RELOAD
+                else "API key reload failed; the previous keys are still active (see the server log)"
+            ),
         ) from None
     logger.info("API key policy reloaded via admin endpoint (%d keys)", state.credential_count)
-    return {"status": "api_key_cache_invalidated", "keys": state.credential_count}
+    return {
+        "status": "api_key_cache_invalidated",
+        "keys": state.credential_count,
+        "scope": "process",
+        "file_revision": state.file_revision,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +247,7 @@ def _editing(request: Request, *, reduces: bool = False) -> Iterator[PolicyEdito
     if _activate():
         return
     if reduces:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NOT_ACTIVE)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_activation_warning())
     request.scope.setdefault("state", {})["policy_active"] = False
 
 
@@ -256,7 +269,7 @@ def _reply(
     ``warning`` and the response ``X-Policy-Active: false``. ``secret``: the body holds a plaintext token."""
     headers = {"Cache-Control": "no-store"} if secret else {}
     if request.scope.get("state", {}).get("policy_active") is False:
-        payload = {**payload, "warning": _NOT_ACTIVE}
+        payload = {**payload, "warning": _activation_warning()}
         headers["X-Policy-Active"] = "false"
     return JSONResponse(payload, status_code=code, headers=headers)
 

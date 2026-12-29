@@ -33,7 +33,7 @@ from mattstash.authz import (
     Token,
     admin_expiry_warning,
     is_unsalted_hash,
-    load_policy,
+    parse_policy,
     parse_token,
     verify_token_hash,
 )
@@ -48,7 +48,7 @@ _CACHE_TTL_SECONDS: float = 300.0
 _RETRY_SECONDS: float = 5.0  # after a failed reload, try again after this long (not on every request)
 _NEVER = float("-inf")  # time.monotonic() counts from boot, so 0.0 would look "recently loaded" on a young host
 
-Signature = tuple[int, int, int]
+Signature = tuple[int, int, int, int, int]
 
 UPGRADE_DOC = "docs/upgrading-to-0.3.md"
 
@@ -70,6 +70,7 @@ class AuthState:
     tokens: Mapping[str, tuple[Principal, Token]]  # token id -> owner, for salted (mst_) file tokens
     digests: tuple[_Digest, ...]  # file tokens that use the unsalted sha256: scheme
     file_signature: Optional[Signature]
+    file_revision: str = ""
 
     @property
     def credential_count(self) -> int:
@@ -98,6 +99,10 @@ _cache_lock = threading.Lock()
 _last_expiry_warning: Optional[str] = None  # what was last logged, so a periodic reload does not repeat it
 
 
+def _file_signature(info: os.stat_result) -> Signature:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _signature(path: Optional[str]) -> Optional[Signature]:
     if not path:
         return None
@@ -105,7 +110,7 @@ def _signature(path: Optional[str]) -> Optional[Signature]:
         info = os.stat(path)
     except OSError:
         return None
-    return info.st_mtime_ns, info.st_size, info.st_ino
+    return _file_signature(info)
 
 
 def check_removed_settings() -> None:
@@ -136,7 +141,7 @@ def _usable(principal: Principal, token: Token, now: datetime) -> bool:
     return not principal.disabled and not token.is_expired(now)
 
 
-def build_auth_state(file_policy: Policy, signature: Optional[Signature]) -> AuthState:
+def build_auth_state(file_policy: Policy, signature: Optional[Signature], revision: str = "") -> AuthState:
     """The state the server runs on, from an already parsed (hence validated) policy.
 
     The one place that decides whether a policy can be served: the loader calls it, and so does the admin API on a
@@ -159,7 +164,7 @@ def build_auth_state(file_policy: Policy, signature: Optional[Signature]) -> Aut
             "The policy file has no usable credential: no enabled principal holds a token that has not expired. "
             "Issue one with `mattstash admin --policy-file <policy file> token issue <principal>`"
         )
-    return AuthState(file_policy, tokens, tuple(digests), signature)
+    return AuthState(file_policy, tokens, tuple(digests), signature, revision)
 
 
 def load_auth_state() -> AuthState:
@@ -169,12 +174,23 @@ def load_auth_state() -> AuthState:
             "MATTSTASH_POLICY_FILE is not set. The server needs a policy file with principals, tokens and grants; "
             f"see {UPGRADE_DOC} (bootstrap one with `mattstash admin --policy-file <path> principal add ...`)"
         )
-    signature = _signature(config.POLICY_FILE)  # taken before reading: a change while loading is seen next time
+    path = config.POLICY_FILE
     try:
-        file_policy = load_policy(config.POLICY_FILE)
+        with open(path, "rb") as stream:
+            signature = _file_signature(os.fstat(stream.fileno()))
+            data = stream.read()
+            if _file_signature(os.fstat(stream.fileno())) != signature:
+                raise ValueError("Policy changed during read")
     except FileNotFoundError:
-        raise FileNotFoundError(f"Policy file not found: {config.POLICY_FILE}") from None
-    return build_auth_state(file_policy, signature)
+        raise FileNotFoundError(f"Policy file not found: {path}") from None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("policy file is not valid UTF-8") from None
+    state = build_auth_state(parse_policy(text), signature, hashlib.sha256(data).hexdigest())
+    if _signature(path) != signature:
+        raise ValueError("Policy replaced during reload")
+    return state
 
 
 def warn_expiring_admins(state: AuthState, *, always: bool = False) -> None:
@@ -210,17 +226,20 @@ def warn_sha256_tokens(state: AuthState) -> None:
 def get_auth_state(*, force: bool = False) -> AuthState:
     """Return the cached state, reloading after the TTL or when the policy file changed on disk.
 
-    The file is ``stat``-ed on every call (mtime, size and inode), so an edit by the CLI or an admin request on another
-    replica takes effect at once. If a *reload* fails (file briefly unreadable, bad edit) the previous state keeps
-    serving and the failure is logged; the broken file version is not retried until it changes again (or the short
-    backoff has passed). The first load must succeed.
+    Check file metadata on every call. Strict mode propagates errors. In compatibility
+    mode a failed reload retains the previous state and retries after a short backoff
+    or the next replacement. The first load must succeed.
     """
     global _state, _state_loaded_at, _failed_signature
 
     with _cache_lock:
         now = time.monotonic()
         current = _signature(config.POLICY_FILE)
-        changed = _state is not None and current != _state.file_signature and current != _failed_signature
+        changed = (
+            _state is not None
+            and current != _state.file_signature
+            and (config.STRICT_KEY_RELOAD or current != _failed_signature)
+        )
         stale = _state is None or force or changed or (now - _state_loaded_at) >= _CACHE_TTL_SECONDS
         if stale:
             try:
@@ -230,7 +249,7 @@ def get_auth_state(*, force: bool = False) -> AuthState:
                 _failed_signature = None
                 warn_expiring_admins(_state, always=first)
             except Exception as exc:
-                if _state is None:
+                if _state is None or config.STRICT_KEY_RELOAD:
                     raise
                 logger.error("API key policy reload failed (%s); keeping the previous policy", type(exc).__name__)
                 _state_loaded_at = now - _CACHE_TTL_SECONDS + _RETRY_SECONDS  # retry soon, not on every request
@@ -242,7 +261,7 @@ def get_auth_state(*, force: bool = False) -> AuthState:
 def invalidate_api_key_cache() -> None:
     """Mark the cached state stale so it is re-read on the next request.
 
-    The previous state is kept as a fallback: if the new file is broken the old keys keep working (and the
+    Outside strict mode the old keys keep working when the new file is broken (and the
     error is logged) instead of every request failing. Use :func:`reload_key_policy_now` when the caller needs to
     *know* whether the new policy took effect (for example when revoking a key).
     """

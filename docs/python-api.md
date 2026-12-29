@@ -90,7 +90,8 @@ old_token = stash.get("api-token", version=1)
 
 #### `put(title, **kwargs)`
 
-Store or update a credential.
+Store or update a credential. A simple value can include tags and notes. Combining it with
+username, password or URL raises `InvalidCredentialError` before any entry is changed.
 
 **Parameters:**
 - `title` (str) - Credential name
@@ -126,7 +127,8 @@ result = stash.put("api-token", value="new-token", version=5)
 
 #### `delete(title, version=None)`
 
-Delete a credential: the unversioned entry and **all** of its versions, or only one version.
+Without a version, delete **every live exact-title match** across KeePass groups and all its versions.
+This includes imported duplicates with different usernames. Specify a version to delete only that version.
 
 **Parameters:**
 - `title` (str) - Credential name

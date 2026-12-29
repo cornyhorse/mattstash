@@ -3,7 +3,7 @@
 0.3 replaces the API-key settings of the server with principals, tokens and grants
 ([design](design/principals-and-grants.md)). **The old key settings are removed, not deprecated**, and the server
 refuses to start while one of them is set, so an upgrade needs a policy file. This page explains how to make that
-change without downtime: every client keeps the key it has today until you switch it to a token at your own pace.
+change in stages. Single-instance restarts need a maintenance window. Keep old client keys only where import is safe.
 
 The client side does not change. The CLI and your applications still send their token with `--api-key`,
 `--api-key-file`, `MATTSTASH_API_KEY` or `MATTSTASH_API_KEY_FILE` (these are the *client's* names and keep working,
@@ -107,6 +107,25 @@ it once, then issue each client its own token (step 6) and revoke the shared one
 
 ### 4. Switch the server
 
+Before switching, inventory server instances, client processes, scheduled jobs, admin tools, backup and
+restore scripts, and any gateways that forward client credentials. Record each required operation and
+name scope. Separate local KDBX consumers from HTTP clients. Local reads need no server token.
+Check for duplicate titles and review any tag grants against historical versions. Test each client
+on a disposable vault, including denied operations and its normal read or write workflow.
+
+Enable `MATTSTASH_STRICT_KEY_RELOAD=true`. When rolling out to replicas, keep clients on compatible
+credentials until every instance returns the intended policy's SHA-256 as `file_revision` from
+`POST /api/v1/admin/invalidate-api-key-cache` and passes readiness. Test both allowed and denied
+operations per instance. See [policy reload](../server/docs/configuration.md#policy-reload-and-revocation).
+
+Keep a protected backup of the prior image digest, vault, client configuration and server settings.
+If a check fails, stop the rollout and drain traffic. Preserve any new writes. Restore the prior image
+and server settings with matching client credentials, verify readiness and re-test before reopening
+traffic. Do not restore revoked credentials or roll back the live vault over newer data. For compromised
+keys, isolate the service and provision safe replacements before resuming.
+
+
+
 Remove the three old variables from the server's environment, set the policy file, and restart on the 0.3 image. The
 `ghcr.io/cornyhorse/mattstash` image is private, so unless you have access to it, build the image from the release tag
 (`git checkout v0.3.0 && docker build -f server/Dockerfile -t <your-registry>/mattstash-api:v0.3.0 .` from the repository
@@ -174,6 +193,7 @@ Each v1 entry becomes a principal named after its `id`, with grants converted fr
 `prefixes` entry `billing-` becomes the grant `billing-*`, exactly the old `startswith` meaning; v1 `read` becomes
 `list` and `read`), and the old key keeps working (stored as an imported `sha256:` token). What to know:
 
+- Unknown entry or wrapper fields and explicit null prefixes reject the entire migration. Correct the source and retry.
 - The principals are **never admins**. The v1 `admin` op only allowed reloading the vault; a v2 admin manages the
   whole policy, so the op is not carried over (the command names the keys that had it). Reloading now needs an admin,
   and the server polls the vault file every 5 seconds anyway, so a manual reload is rarely needed. If someone

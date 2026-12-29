@@ -345,7 +345,14 @@ def test_admin_invalidate_reports_failure_when_the_new_policy_cannot_load(make_c
     admin = auth(FULL_KEY)
 
     ok = client.post("/api/v1/admin/invalidate-api-key-cache", headers=admin)
-    assert ok.status_code == 200 and ok.json() == {"status": "api_key_cache_invalidated", "keys": 1}
+    import hashlib
+
+    assert ok.status_code == 200 and ok.json() == {
+        "status": "api_key_cache_invalidated",
+        "scope": "process",
+        "file_revision": hashlib.sha256(Path(default_policy).read_bytes()).hexdigest(),
+        "keys": 1,
+    }
 
     with open(default_policy, "w") as handle:
         handle.write("{ this is not valid json")  # a botched edit while trying to revoke a key

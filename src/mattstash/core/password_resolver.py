@@ -16,7 +16,7 @@ import stat
 from typing import Optional
 
 from ..models.config import config
-from ..utils.exceptions import DatabaseAccessError
+from ..utils.exceptions import DatabaseAccessError, InvalidCredentialError
 from ..utils.logging_config import get_logger, security_warning
 
 logger = get_logger(__name__)
@@ -35,7 +35,21 @@ def read_password_file(path: str) -> str:
         data = f.read(MAX_PASSWORD_FILE_BYTES + 1)
     if len(data) > MAX_PASSWORD_FILE_BYTES:
         raise OSError(errno.EFBIG, f"file is larger than {MAX_PASSWORD_FILE_BYTES} bytes")
+    return _decode_password(data)
+
+
+def _decode_password(data: bytes) -> str:
     return data.decode("utf-8-sig").strip()
+
+
+def validate_sidecar_password(password: str) -> None:
+    """Reject passwords that would change or become unreadable on the next open."""
+    data = password.encode("utf-8")
+    if len(data) > MAX_PASSWORD_FILE_BYTES or _decode_password(data) != password:
+        raise InvalidCredentialError(
+            "A sidecar password cannot have leading or trailing whitespace, start with a UTF-8 BOM, "
+            "or exceed the password file size limit"
+        )
 
 
 class PasswordResolver:

@@ -70,6 +70,8 @@ def _entry_grants(entry: _V1Entry) -> list[tuple[str, frozenset[str]]]:
 def _parse_v1_entry(entry: Any, index: int, min_length: int) -> _V1Entry:
     if not isinstance(entry, dict):
         raise PolicyError(f"API key policy entry #{index} must be an object")
+    if entry.keys() - {"id", "key", "key_sha256", "ops", "prefixes"}:
+        raise PolicyError(f"API key policy entry #{index} contains an unknown field")
     key_id = entry.get("id")
     if not isinstance(key_id, str) or not _ID_RE.fullmatch(key_id):
         raise PolicyError(f"API key policy entry #{index}: 'id' must match [A-Za-z0-9_.-]{{1,64}}")
@@ -97,7 +99,7 @@ def _parse_v1_entry(entry: Any, index: int, min_length: int) -> _V1Entry:
 
     prefixes = entry.get("prefixes")
     scoped: Optional[tuple[str, ...]]
-    if prefixes is None or prefixes == ["*"]:
+    if "prefixes" not in entry or prefixes == ["*"]:
         scoped = None
     else:
         if not isinstance(prefixes, list) or not prefixes:
@@ -130,6 +132,8 @@ def _parse_v1_json(text: str, min_length: int) -> list[_V1Entry]:
         raise
     except ValueError:  # an integer with more digits than Python converts
         raise PolicyError("API keys file contains a number that is too large") from None
+    if isinstance(document, dict) and document.keys() - {"keys"}:
+        raise PolicyError("API key policy contains an unknown top-level field")
     entries = document.get("keys") if isinstance(document, dict) else document
     if not isinstance(entries, list) or not entries:
         raise PolicyError("API key policy must contain a non-empty 'keys' list")

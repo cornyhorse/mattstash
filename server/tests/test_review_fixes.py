@@ -455,13 +455,13 @@ def test_search_evaluates_with_one_clock(lc, policy_tokens, monkeypatch):
     import app.routers.credentials as credentials
 
     seen = []
-    real = credentials.visible
+    real = credentials.visibility
 
     def spy(*args, **kwargs):
         seen.append(args[4:] or kwargs.get("now"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(credentials, "visible", spy)
+    monkeypatch.setattr(credentials, "visibility", spy)
     assert lc.get("/api/v1/search?q=fire", headers=bearer(policy_tokens["runner"])).status_code == 200
     assert seen and all(seen)  # `now` was passed explicitly
 
@@ -564,3 +564,13 @@ def test_a_v1_key_without_read_sees_an_empty_list_and_not_found(no_read_client, 
     assert (url.status_code, url.json()) == (404, {"detail": "Credential not found or unsuitable: app-db"})
     search = no_read_client.get("/api/v1/search?q=app", headers=headers)
     assert search.json() == {"results": [], "count": 0}
+
+
+def test_strict_failed_activation_never_promises_old_access(broken, monkeypatch):
+    from app.config import Config
+
+    monkeypatch.setattr(Config, "STRICT_KEY_RELOAD", True)
+    response = broken.patch(f"{BASE}/principals/hermes", json={"disabled": True})
+    assert response.status_code == 409
+    assert "Verify the active revision" in response.json()["detail"]
+    assert broken.get("/ready").status_code == 503

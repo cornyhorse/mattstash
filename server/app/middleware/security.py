@@ -22,10 +22,12 @@ decided to ``scope["state"]["access"]`` (:func:`app.accesslog.note`).
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import MutableMapping
 from typing import Any, Awaitable, Callable, Optional
 
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
@@ -83,6 +85,22 @@ def _authenticate(raw_headers: list[tuple[bytes, bytes]]) -> AuthResult:
         raise _KeyStoreUnavailable from None
 
 
+# The decision and failure accounting move together to a worker. Bound lock contention
+# to a stripe so a slow policy lookup does not serialize all client buckets.
+_auth_locks = tuple(threading.Lock() for _ in range(64))
+
+
+def _check_access(bucket: str, headers: list[tuple[bytes, bytes]]) -> tuple[int, Optional[AuthResult]]:
+    with _auth_locks[hash(bucket) % len(_auth_locks)]:
+        retry_after = auth_failures.retry_after(bucket)
+        if retry_after:
+            return retry_after, None
+        result = _authenticate(headers)
+        if result.principal is None:
+            auth_failures.record_failure(bucket)
+        return 0, result
+
+
 def _masked(path: str) -> str:
     """The path for the log: a segment that starts like a token (``mst_``) is a secret pasted where an id belongs."""
     return "/".join("mst_…" if part.startswith("mst_") else part for part in path.split("/"))
@@ -137,7 +155,12 @@ class SecurityMiddleware:
             # 1) authentication + throttling for everything except the public paths. There is deliberately no
             #    await between asking "is this client blocked?" and recording a failure.
             if logged:
-                retry_after = auth_failures.retry_after(bucket)
+                try:
+                    retry_after, result = await run_in_threadpool(_check_access, bucket, raw_headers)
+                except _KeyStoreUnavailable:
+                    access.update(principal="-", decision="denied", reason="auth-unavailable")
+                    await reply({"detail": "Service temporarily unavailable"}, 503)
+                    return
                 if retry_after:
                     logger.warning("Throttled %s %s from %s (too many failed authentications)", method, path, client)
                     access.update(principal="-", decision="denied", reason="throttled")
@@ -145,14 +168,8 @@ class SecurityMiddleware:
                         {"detail": "Too many failed authentication attempts"}, 429, {"Retry-After": str(retry_after)}
                     )
                     return
-                try:
-                    result = _authenticate(raw_headers)
-                except _KeyStoreUnavailable:
-                    access.update(principal="-", decision="denied", reason="auth-unavailable")
-                    await reply({"detail": "Service temporarily unavailable"}, 503)
-                    return
+                assert result is not None
                 if result.principal is None:
-                    auth_failures.record_failure(bucket)
                     access.update(principal="-", token=result.token_id, decision="denied", reason=result.reason)
                     await reply({"detail": "Authentication failed"}, 401)
                     return

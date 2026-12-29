@@ -237,6 +237,7 @@ The full reference (policy file, rate limiting, read-only mode details) is in
 | `KDBX_PASSWORD_FILE` | Path to a file containing the master password (preferred) | - | Yes* |
 | `KDBX_PASSWORD` | Master password (discouraged: visible in `docker inspect`) | - | Yes* |
 | `MATTSTASH_POLICY_FILE` | The policy file: principals, token hashes, grants (see below) | - | Yes** |
+| `MATTSTASH_STRICT_KEY_RELOAD` | Reject unavailable or invalid policies and fail readiness. Enabled in Compose and Kubernetes examples. | `false` | No |
 | `MATTSTASH_ALLOW_WRITES` | `true` enables POST/DELETE; anything else keeps the server read-only | `false` | No |
 | `MATTSTASH_HOST` | Server bind address | `0.0.0.0` | No |
 | `MATTSTASH_PORT` | Server port | `8000` | No |

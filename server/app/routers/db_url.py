@@ -65,28 +65,28 @@ def get_database_url(
     - **mask_password**: Whether to mask the password in the URL (default: true)
     """
     require_valid_name(name)
-    authorize_name(
-        request,
-        caller,
-        "read",
-        "db-url",
-        name,
-        mattstash=mattstash,
-        not_found_detail=f"Credential not found or unsuitable: {name}",  # same text as an allowed miss
-    )
-    response.headers["Cache-Control"] = "no-store"
-    try:
-        chosen_dialect = normalize_dialect(dialect) if dialect and dialect.strip() else None  # blank = not given
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dialect name") from None
-    # Same normalisation as the library ("PSYCOPG", " psycopg" work locally); "" means "no driver suffix".
-    driver = driver.strip().lower() if driver is not None else None
-    if driver and driver != AUTO_DRIVER:
-        allowed = DIALECT_DRIVERS[chosen_dialect] if chosen_dialect else _ALL_DRIVERS
-        if driver not in allowed:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid driver name")
+    with translate_errors("db-url"), mattstash.read_snapshot():
+        authorize_name(
+            request,
+            caller,
+            "read",
+            "db-url",
+            name,
+            mattstash=mattstash,
+            not_found_detail=f"Credential not found or unsuitable: {name}",  # same text as an allowed miss
+        )
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            chosen_dialect = normalize_dialect(dialect) if dialect and dialect.strip() else None  # blank = not given
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dialect name") from None
+        # Same normalisation as the library ("PSYCOPG", " psycopg" work locally); "" means "no driver suffix".
+        driver = driver.strip().lower() if driver is not None else None
+        if driver and driver != AUTO_DRIVER:
+            allowed = DIALECT_DRIVERS[chosen_dialect] if chosen_dialect else _ALL_DRIVERS
+            if driver not in allowed:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid driver name")
 
-    with translate_errors("db-url"):
         try:
             url = build_db_url(
                 mattstash=mattstash,

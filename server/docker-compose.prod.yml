@@ -68,6 +68,7 @@ services:
       MATTSTASH_DB_PATH: /data/mattstash.kdbx
       KDBX_PASSWORD_FILE: /run/secrets/kdbx_password
       MATTSTASH_POLICY_FILE: /policy/policy.json
+      MATTSTASH_STRICT_KEY_RELOAD: "${MATTSTASH_STRICT_KEY_RELOAD:-true}"
       # Read-only mode (the default). docker-compose.writable.yml turns it on.
       MATTSTASH_ALLOW_WRITES: "false"
       MATTSTASH_LOG_LEVEL: warning # less verbose in production

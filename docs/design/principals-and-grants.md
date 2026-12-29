@@ -238,11 +238,10 @@ the restriction. `version` is checked for the same reason.
   A symlinked policy path is resolved first, so the link survives. A new file is 0600,
 - increment `revision`.
 
-The server picks up changes from other writers by checking the file's mtime and size on each request (a
-`stat`), plus the existing 300-second refresh. A broken edit keeps the previous policy and logs an error, which
-is the existing behaviour. `POST /admin/invalidate-api-key-cache` reloads at once and reports failure. If the
-file isn't writable (a Kubernetes ConfigMap or Secret), mutations answer `409 Policy file is read-only`. You
-then edit the source and reload.
+A worker checks policy file metadata for each authenticated request, with a 300-second refresh.
+Strict reload rejects requests and fails readiness on a broken file. Compatibility mode retains the
+last valid state. The admin invalidation endpoint reports a process-local SHA-256 revision. Verify each
+replica separately. Read-only mounts require an external policy writer and subsequent verification.
 
 **Lockout protection.** A change that would leave no enabled admin principal with a valid token is refused. The rule
 applies in local mode too, since the CLI sees the whole policy. That covers removing or disabling the last admin, revoking or

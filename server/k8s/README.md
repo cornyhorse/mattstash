@@ -43,10 +43,9 @@ Commands below are run from the `server/` directory (paths are written as `k8s/.
 
 ## 1. Pick the image
 
-Use a **pinned** image. The manifests reference `ghcr.io/cornyhorse/mattstash:v0.2.0`, the first
-release with the read-only mode and the `/ready` endpoint; use the newest release tag. That registry is **private**
-(the maintainer's deployments pull it with a login), so unless you have access, build the image from a release tag of
-this repository (below), push it to your own registry and put that reference in the manifests.
+Use an image built from this branch or a pinned 0.3 release. The 0.2 image references in these templates
+are placeholders until the release PR. **Replace every image before applying the manifests.** A 0.2
+server cannot read a 0.3 policy. If the private registry is unavailable, build from the reviewed commit.
 
 - Never deploy `:latest`: a restart or a new node can silently pull different code.
 - Prefer a digest: `image: ghcr.io/cornyhorse/mattstash@sha256:<digest>` (`docker buildx imagetools inspect
@@ -137,6 +136,29 @@ kubectl -n mattstash create secret generic mattstash-db \
 The kubelet swaps the file in every pod within about a minute, and the server notices the changed file at its next
 poll (`MATTSTASH_DB_POLL_INTERVAL`, default 5 s) and reloads it. No restart is needed. (Do not mount the Secret with
 `subPath`: those mounts are never updated.)
+
+### Verify key revocation
+
+Use an image built from this branch or a release containing these changes. The older example image
+does not implement strict reload. Apply the ConfigMap and roll out the deployment so every process
+has `MATTSTASH_STRICT_KEY_RELOAD=true`. Keep an issued admin token valid during rotation.
+
+1. Compute the expected revision locally with `shasum -a 256 policy.json`. Replace the Secret using the
+   same bytes. Secret projections may reach pods at different times.
+2. List pods with `kubectl -n mattstash get pods -l app=mattstash-api`. For each pod run
+   `kubectl -n mattstash port-forward pod/POD_NAME 18000:8000` and call the admin endpoint via the
+   forwarded port. For the default HTTP listener, with a private file containing just the retained admin token,
+   use the following command. The key stays out of the command arguments.
+
+   ```sh
+   { printf 'X-API-Key: '; cat admin.token; printf '\n'; } |
+     curl --fail --silent --show-error -H @- -X POST http://127.0.0.1:18000/api/v1/admin/invalidate-api-key-cache
+   ```
+
+3. Require every pod to return the expected `file_revision` and pass readiness. Recheck the pod list
+   for replacements before declaring revocation complete. A Service request can reach the same pod repeatedly.
+   Isolate stale replicas from traffic during urgent revocations. Before the new file arrives a pod can still
+   accept the old key.
 
 ## 4b. Deploy: writable (opt-in)
 
