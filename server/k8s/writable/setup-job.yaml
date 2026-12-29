@@ -46,7 +46,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: setup
-          image: ghcr.io/cornyhorse/mattstash:v0.3.0 # same pinned tag as the Deployment
+          image: ghcr.io/cornyhorse/mattstash:v0.2.0 # same pinned tag as the Deployment
           imagePullPolicy: IfNotPresent
           command: ["mattstash", "--db", "/data/mattstash.kdbx", "setup"]
           env:

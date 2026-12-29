@@ -510,7 +510,7 @@ services:
         condition: service_healthy
 
   mattstash-api:
-    image: ghcr.io/cornyhorse/mattstash:v0.3.0   # pin a released tag or digest, never :latest
+    image: ghcr.io/cornyhorse/mattstash:v0.2.0   # pin a released tag or digest, never :latest
     user: "1000:1000"
     environment:
       MATTSTASH_DB_PATH: /data/mattstash.kdbx

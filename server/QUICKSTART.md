@@ -172,7 +172,7 @@ services:
 
   # MattStash API (read-only)
   mattstash-api:
-    image: ghcr.io/cornyhorse/mattstash:v0.3.0   # pin a released tag or digest, never :latest
+    image: ghcr.io/cornyhorse/mattstash:v0.2.0   # pin a released tag or digest, never :latest
     user: "1000:1000"
     volumes:
       - ./mattstash-data:/data:ro

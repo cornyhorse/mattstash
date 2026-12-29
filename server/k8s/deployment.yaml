@@ -66,8 +66,8 @@ spec:
           # ghcr.io/cornyhorse/mattstash is private: unless you can pull it, build the image from the release tag,
           # push it to your own registry and put that reference here (k8s/README.md, "Pick the image").
           # Never use :latest - a restart or a new node could silently pull different code.
-          # The mounted principal policy requires v0.3.0 or newer.
-          image: ghcr.io/cornyhorse/mattstash:v0.3.0
+          # v0.2.0 is the first release with the read-only mode and the /ready endpoint used here.
+          image: ghcr.io/cornyhorse/mattstash:v0.2.0
           imagePullPolicy: IfNotPresent
           # No `command`/`args`: the image starts the server itself (python -m app).
 
