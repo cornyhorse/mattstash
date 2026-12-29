@@ -54,7 +54,7 @@ spec:
         - name: mattstash-api
           # Pin a released version tag (or, better, a digest). Never :latest.
           # Private image: build it from the release tag and use your own registry unless you can pull it (k8s/README.md).
-          image: ghcr.io/cornyhorse/mattstash:v0.2.0
+          image: ghcr.io/cornyhorse/mattstash:v0.3.0
           imagePullPolicy: IfNotPresent
 
           ports:
